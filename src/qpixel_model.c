@@ -354,21 +354,22 @@ static void forward_moe_ffn(QPixModel *m, uint32_t layer_idx) {
     }
 }
 
-const float *qpix_model_forward(QPixModel *m, uint32_t token_id, uint32_t pos) {
-    if (!m) return NULL;
+void qpix_model_embed(QPixModel *m, uint32_t token_id) {
+    if (!m) return;
     const QPixModelConfig *c = &m->config;
-    QPixScratch *s = &m->scratch;
-    QPixBackend *be = m->backend;
-
     if (token_id >= c->vocab_size) token_id = 0;
-
-    /* 1. Token embedding lookup */
     const uint8_t *emb_row =
         (const uint8_t *)m->tok_embeddings.data + (size_t)token_id * m->tok_embeddings.row_bytes;
-    qpix_dequantize_row(emb_row, s->x, c->hidden_dim, m->tok_embeddings.dtype);
+    qpix_dequantize_row(emb_row, m->scratch.x, c->hidden_dim, m->tok_embeddings.dtype);
+}
 
-    /* 2. Run 40 hybrid layers (30 Gated DeltaNet + 10 QSA, each with MoE + Shared Expert) */
-    for (uint32_t l = 0; l < c->num_layers; ++l) {
+void qpix_model_forward_layer_range(QPixModel *m, uint32_t layer_start, uint32_t layer_end,
+                                    uint32_t token_id, uint32_t pos) {
+    if (!m) return;
+    const QPixModelConfig *c = &m->config;
+    if (token_id >= c->vocab_size) token_id = 0;
+    if (layer_end > c->num_layers) layer_end = c->num_layers;
+    for (uint32_t l = layer_start; l < layer_end; ++l) {
         if (m->layers[l].is_qsa) {
             forward_qsa_layer(m, l, pos);
         } else {
@@ -382,14 +383,28 @@ const float *qpix_model_forward(QPixModel *m, uint32_t token_id, uint32_t pos) {
 
         forward_moe_ffn(m, l);
     }
+}
+
+const float *qpix_model_finish_logits(QPixModel *m, uint32_t token_id) {
+    if (!m) return NULL;
+    const QPixModelConfig *c = &m->config;
+    QPixScratch *s = &m->scratch;
+    QPixBackend *be = m->backend;
+    if (token_id >= c->vocab_size) token_id = 0;
 
     /* Update N-gram token history */
     m->prev_token_2 = m->prev_token_1;
     m->prev_token_1 = token_id;
 
-    /* 3. Final RMSNorm + LM Head projection (preferred on Tensor G6 NPU) */
+    /* Final RMSNorm + LM Head projection (preferred on Tensor G6 NPU) */
     be->rmsnorm(be, s->x, s->x, m->final_norm, c->hidden_dim, c->rms_norm_eps);
     be->matvec(be, s->logits, &m->lm_head, s->x, true);
-
     return s->logits;
+}
+
+const float *qpix_model_forward(QPixModel *m, uint32_t token_id, uint32_t pos) {
+    if (!m) return NULL;
+    qpix_model_embed(m, token_id);
+    qpix_model_forward_layer_range(m, 0, m->config.num_layers, token_id, pos);
+    return qpix_model_finish_logits(m, token_id);
 }

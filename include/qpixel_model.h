@@ -148,6 +148,12 @@ void       qpix_model_free(QPixModel *model);
 /* Single-token autoregressive forward pass -> returns pointer to logits[vocab_size] */
 const float *qpix_model_forward(QPixModel *model, uint32_t token_id, uint32_t pos);
 
+/* Pipeline-parallel layer-sharding primitives (used by qpixel_cluster.c) */
+void         qpix_model_embed(QPixModel *model, uint32_t token_id);
+void         qpix_model_forward_layer_range(QPixModel *model, uint32_t layer_start, uint32_t layer_end,
+                                            uint32_t token_id, uint32_t pos);
+const float *qpix_model_finish_logits(QPixModel *model, uint32_t token_id);
+
 #ifdef __cplusplus
 }
 #endif

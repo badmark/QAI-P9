@@ -17,6 +17,7 @@ LIB_SRCS := \
 	src/qpixel_backend_npu_litert.c \
 	src/qpixel_loader.c \
 	src/qpixel_model.c \
+	src/qpixel_cluster.c \
 	src/qpixel_tokenizer.c \
 	src/qpixel_sampler.c
 

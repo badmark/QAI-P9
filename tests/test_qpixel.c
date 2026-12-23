@@ -1,4 +1,6 @@
+#define _POSIX_C_SOURCE 200809L
 #include "qpixel_backend.h"
+#include "qpixel_cluster.h"
 #include "qpixel_config.h"
 #include "qpixel_expert_cache.h"
 #include "qpixel_model.h"
@@ -8,9 +10,12 @@
 
 #include <assert.h>
 #include <math.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
+#include <unistd.h>
 
 static void test_quantization_roundtrip(void) {
     printf("[TEST] Quantization roundtrip & SIMD dot products (Q8_0, Q4_0, Q2_K)... ");
@@ -126,11 +131,108 @@ static void test_e2e_model_and_lru_eviction(const char *model_path) {
            tok_a, (unsigned long long)cs.hits, (unsigned long long)cs.misses);
 }
 
+typedef struct {
+    QPixModel *model;
+    uint16_t   port;
+    uint32_t   lstart;
+    uint32_t   lend;
+} WorkerArgs;
+
+static void *worker_thread_fn(void *arg) {
+    WorkerArgs *wa = (WorkerArgs *)arg;
+    (void)qpix_cluster_worker_serve(wa->model, "127.0.0.1", wa->port,
+                                    wa->lstart, wa->lend, 1);
+    return NULL;
+}
+
+static void test_tcp_pipeline_parallel_sharding(const char *model_path) {
+    printf("[TEST] C11 TCP pipeline-parallel layer sharding (3 nodes: [0..1]->[1..2]->[2..4])... ");
+
+    QPixRuntimeConfig rcfg = qpix_runtime_default();
+    rcfg.backend = QPIX_BACKEND_NPU_SIM;
+    rcfg.num_threads = 2;
+    rcfg.expert_cache_mb = 0;
+
+    /* 1. Single-node reference logits */
+    QPixModel *ref = qpix_model_load(model_path, &rcfg);
+    assert(ref != NULL);
+    assert(ref->config.num_layers == 4);
+
+    QPixSamplerConfig scfg = qpix_sampler_default();
+    scfg.temperature = 0.0f;
+
+    const float *ref_logits = NULL;
+    for (uint32_t pos = 0; pos < 12; ++pos) {
+        ref_logits = qpix_model_forward(ref, (pos + 10) % ref->config.vocab_size, pos);
+    }
+    uint32_t ref_tok = qpix_sample_token(ref_logits, ref->config.vocab_size, &scfg, NULL, 0);
+    float *ref_copy = (float *)malloc(ref->config.vocab_size * sizeof(float));
+    assert(ref_copy != NULL);
+    memcpy(ref_copy, ref_logits, ref->config.vocab_size * sizeof(float));
+
+    /* 2. Spawn 2 TCP shard workers serving layers [1..2) and [2..4) */
+    QPixModel *w1 = qpix_model_load(model_path, &rcfg);
+    QPixModel *w2 = qpix_model_load(model_path, &rcfg);
+    assert(w1 != NULL && w2 != NULL);
+
+    WorkerArgs a1 = { w1, 19101, 1, 2 };
+    WorkerArgs a2 = { w2, 19102, 2, 4 };
+    pthread_t t1, t2;
+    assert(pthread_create(&t1, NULL, worker_thread_fn, &a1) == 0);
+    assert(pthread_create(&t2, NULL, worker_thread_fn, &a2) == 0);
+    struct timespec nap = { 0, 80000000L };
+    nanosleep(&nap, NULL); /* Allow workers to bind */
+
+    /* 3. Leader runs layer [0..1) and streams hidden state x through w1 -> w2 */
+    qpix_model_reset_state(ref);
+    const char *hosts[2] = { "127.0.0.1", "127.0.0.1" };
+    uint16_t ports[2] = { 19101, 19102 };
+    uint32_t ls[2] = { 1, 2 };
+    uint32_t le[2] = { 2, 4 };
+
+    QPixClusterPipeline pipe;
+    assert(qpix_cluster_pipeline_open(&pipe, ref, 1, hosts, ports, ls, le, 2) == 0);
+    assert(qpix_cluster_pipeline_reset(ref, &pipe) == 0);
+
+    const float *dist_logits = NULL;
+    for (uint32_t pos = 0; pos < 12; ++pos) {
+        dist_logits = qpix_cluster_pipeline_forward(ref, &pipe, (pos + 10) % ref->config.vocab_size, pos);
+        assert(dist_logits != NULL);
+    }
+    uint32_t dist_tok = qpix_sample_token(dist_logits, ref->config.vocab_size, &scfg, NULL, 0);
+
+    /* Assert exact token & floating-point logit parity */
+    float max_diff = 0.0f;
+    for (uint32_t v = 0; v < ref->config.vocab_size; ++v) {
+        float d = fabsf(ref_copy[v] - dist_logits[v]);
+        if (d > max_diff) max_diff = d;
+    }
+    assert(dist_tok == ref_tok);
+    assert(max_diff < 1e-4f);
+
+    uint64_t avg_rtt_us = pipe.total_rtt_us / pipe.total_tokens;
+    uint64_t avg_comp_us = pipe.total_worker_compute_us / pipe.total_tokens;
+
+    qpix_cluster_pipeline_close(&pipe, true);
+    pthread_join(t1, NULL);
+    pthread_join(t2, NULL);
+
+    free(ref_copy);
+    qpix_model_free(w2);
+    qpix_model_free(w1);
+    qpix_model_free(ref);
+
+    printf("PASS (token=%u==%u, max_logit_diff=%.2e, avg_rtt=%lluus, avg_worker_compute=%lluus)\n",
+           dist_tok, ref_tok, max_diff,
+           (unsigned long long)avg_rtt_us, (unsigned long long)avg_comp_us);
+}
+
 int main(int argc, char **argv) {
     const char *model_path = (argc > 1) ? argv[1] : "build/tiny_qwen4.qpix";
     test_quantization_roundtrip();
     test_pixel11_memory_budgets();
     test_e2e_model_and_lru_eviction(model_path);
+    test_tcp_pipeline_parallel_sharding(model_path);
     printf("\nAll QPixelAI tests PASSED!\n");
     return 0;
 }
