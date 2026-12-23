@@ -66,10 +66,10 @@ public class MainActivity extends Activity {
     private static final int REQ_AUDIO_PERM = 2001;
     private static final int REQ_PICK_IMAGE = 2002;
 
-    /* Device identity constants (customized per fork: QAI-P11 vs QAI-S25) */
-    private static final String APP_BRAND    = "QAI-P11";
-    private static final String DEVICE_SHORT = "Pixel 11 Pro · Tensor G6";
-    private static final String DEVICE_FULL  = "Pixel 11 Pro (Tensor G6)";
+    /* Device identity constants (customized per fork: QAI-P11 vs QAI-P9 vs QAI-S25) */
+    private static final String APP_BRAND    = "QAI-P9";
+    private static final String DEVICE_SHORT = "Pixel 9 Pro · Tensor G4";
+    private static final String DEVICE_FULL  = "Pixel 9 Pro (Tensor G4)";
 
     private final Qwen4Runtime runtime = new Qwen4Runtime();
     private final ImageGenRuntime imageRuntime = new ImageGenRuntime();

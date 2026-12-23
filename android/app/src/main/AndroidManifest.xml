@@ -41,7 +41,7 @@
         android:supportsRtl="true"
         android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
 
-        <!-- Google Tensor G6 EdgeTPU / LiteRT NPU runtime (optional fallback to ARMv9 NEON) -->
+        <!-- Google Tensor G4 EdgeTPU / LiteRT NPU runtime (optional fallback to ARMv9 NEON + i8mm) -->
         <uses-native-library
             android:name="libedgetpu_litert.so"
             android:required="false" />
@@ -99,8 +99,8 @@
         </service>
 
         <provider
-            android:name=".ApkContentProvider"
-            android:authorities="com.qpixelai.app.apkprovider"
+            android:name="com.qpixelai.app.ApkContentProvider"
+            android:authorities="com.qp9ai.app.apkprovider"
             android:exported="false"
             android:grantUriPermissions="true" />
 
