@@ -1,3 +1,9 @@
+> [!IMPORTANT]
+> **This repository has been archived and unified into [`badmark/QAI`](https://github.com/badmark/QAI).**
+> All active development (Pixel 11 Pro, Pixel 9 Pro, Galaxy S25, generic ARM64 Android, Wear OS, and C11 cluster engine) now lives in the single unified repository using runtime `QaiDeviceProfile` auto-detection.
+
+---
+
 <p align="center">
   <img src="assets/qai-logo.png" width="140" alt="Q AI Logo" />
 </p>
