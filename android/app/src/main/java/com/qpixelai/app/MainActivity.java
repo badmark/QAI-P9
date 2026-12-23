@@ -1427,7 +1427,9 @@ public class MainActivity extends Activity {
                             p.rttMs, p.ramFreeGb, p.ramTotalGb, p.hotExperts,
                             p.modelLoaded ? "Loaded" : "Unloaded",
                             p.tokPerSec > 0 ? String.format(Locale.US, " · %.1f tok/s", p.tokPerSec) : "")
-                    : "Not connected yet — tap Connect to ping");
+                    : ((p.lastError != null && !p.lastError.isEmpty())
+                            ? ("Error: " + p.lastError)
+                            : "Not connected yet — tap Connect to ping"));
             t2.setTextColor(p.online ? QaiTheme.TEXT_SECOND : QaiTheme.AMBER);
             t2.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
             t2.setPadding(0, dp(2), 0, dp(6));

@@ -52,6 +52,7 @@ public class QaiClusterManager {
         public double tokPerSec = 0.0;
         public long rttMs = -1;
         public long lastSeenMs = 0;
+        public String lastError = "";
 
         public Peer(String host, int port, String apiKey) {
             this.host = host.trim();
@@ -256,6 +257,7 @@ public class QaiClusterManager {
                 String body = readStream(conn.getInputStream());
                 JSONObject j = new JSONObject(body);
                 peer.online = true;
+                peer.lastError = "";
                 peer.rttMs = rtt;
                 peer.lastSeenMs = System.currentTimeMillis();
                 peer.deviceName = j.optString("device", peer.host);
@@ -268,7 +270,10 @@ public class QaiClusterManager {
                 peer.tokPerSec = j.optDouble("tok_per_sec", 0.0);
                 return true;
             }
-        } catch (Exception ignored) {
+            peer.lastError = "HTTP " + code;
+        } catch (Exception e) {
+            peer.lastError = (e.getMessage() != null && !e.getMessage().isEmpty())
+                    ? e.getMessage() : e.getClass().getSimpleName();
         } finally {
             if (conn != null) conn.disconnect();
         }
