@@ -175,6 +175,7 @@ public class MainActivity extends Activity {
         apiServer = new OpenAiServer(getApplicationContext(), runtime, imageRuntime, DEVICE_FULL);
         clusterManager = new QaiClusterManager(getApplicationContext(), DEVICE_FULL);
         clusterManager.setLocalPort(savedApiPort);
+        apiServer.setClusterNodeId(clusterManager.getLocalNodeId());
         clusterManager.setListener(() -> runOnUiThread(() -> {
             if (apiServer != null) {
                 apiServer.setClusterMeta(clusterManager.getLocalRole(), clusterManager.getPeers().size());
@@ -1305,7 +1306,7 @@ public class MainActivity extends Activity {
         box.addView(dlgClusterSpread, spLp);
 
         Switch offloadSw = new Switch(this);
-        offloadSw.setText("Prefer fastest paired peer for inference");
+        offloadSw.setText("Spread prompts across loaded peers (round-robin)");
         offloadSw.setTextColor(QaiTheme.TEXT_PRIMARY);
         offloadSw.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
         offloadSw.setChecked(clusterManager.isOffloadEnabled());

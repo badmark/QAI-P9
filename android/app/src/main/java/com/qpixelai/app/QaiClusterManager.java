@@ -12,11 +12,17 @@ import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
+import java.net.Inet4Address;
+import java.net.InetAddress;
+import java.net.NetworkInterface;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Enumeration;
 import java.util.List;
 import java.util.Locale;
+import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -36,12 +42,14 @@ public class QaiClusterManager {
     public static final String PREF_PEERS = "cluster_peers_json";
     public static final String PREF_OFFLOAD = "cluster_offload_enabled";
     public static final String PREF_ROLE = "cluster_role";
+    public static final String PREF_NODE_ID = "cluster_node_id";
 
     public static class Peer {
         public final String host;
         public final int port;
         public String apiKey;
         public String deviceName = "QAI Node";
+        public String nodeId = "";
         public String role = "worker";
         public boolean online = false;
         public boolean modelLoaded = false;
@@ -111,9 +119,15 @@ public class QaiClusterManager {
     private volatile int localPort = 8080;
     private volatile int localRequests = 0;
     private volatile int localTokens = 0;
+    private volatile int rrCounter = 0;
+    private final String localNodeId;
     private NsdManager nsd;
     private NsdManager.DiscoveryListener discListener;
     private PeerChangeListener listener;
+
+    public String getLocalNodeId() {
+        return localNodeId;
+    }
 
     public void recordLocalGeneration(int generatedTokens) {
         if (generatedTokens > 0) {
@@ -134,7 +148,19 @@ public class QaiClusterManager {
     public QaiClusterManager(Context appContext, String localDeviceLabel) {
         this.appContext = appContext;
         this.localDeviceLabel = localDeviceLabel;
+        if (appContext != null) {
+            SharedPreferences sp = appContext.getSharedPreferences("qai_prefs", Context.MODE_PRIVATE);
+            String nid = sp.getString(PREF_NODE_ID, "");
+            if (nid.isEmpty()) {
+                nid = UUID.randomUUID().toString();
+                sp.edit().putString(PREF_NODE_ID, nid).apply();
+            }
+            this.localNodeId = nid;
+        } else {
+            this.localNodeId = UUID.randomUUID().toString();
+        }
         loadPeers();
+        pruneSelfPeers();
     }
 
     public void setListener(PeerChangeListener listener) {
@@ -214,8 +240,31 @@ public class QaiClusterManager {
     private boolean isSelf(String host, int port) {
         if (host == null) return true;
         if ("127.0.0.1".equals(host) || "localhost".equals(host)) return true;
-        String localIp = OpenAiServer.getLocalIpAddress();
-        return host.equals(localIp) && port == localPort;
+        try {
+            Enumeration<NetworkInterface> ifaces = NetworkInterface.getNetworkInterfaces();
+            for (NetworkInterface nif : Collections.list(ifaces)) {
+                for (InetAddress addr : Collections.list(nif.getInetAddresses())) {
+                    if (addr instanceof Inet4Address && host.equals(addr.getHostAddress())) {
+                        if (port == localPort) return true;
+                    }
+                }
+            }
+        } catch (Exception ignored) {}
+        return false;
+    }
+
+    private void pruneSelfPeers() {
+        boolean changed = false;
+        for (Peer p : peers) {
+            if (isSelf(p.host, p.port) || (!p.nodeId.isEmpty() && p.nodeId.equals(localNodeId))) {
+                peers.remove(p);
+                changed = true;
+            }
+        }
+        if (changed) {
+            savePeers();
+            notifyChanged();
+        }
     }
 
     public Peer addPeer(String host, int port, String apiKey) {
@@ -276,6 +325,14 @@ public class QaiClusterManager {
             if (code >= 200 && code < 300) {
                 String body = readStream(conn.getInputStream());
                 JSONObject j = new JSONObject(body);
+                String remoteNodeId = j.optString("node_id", "");
+                if (!remoteNodeId.isEmpty() && remoteNodeId.equals(localNodeId)) {
+                    /* Discovered ourselves on another interface (e.g. VPN/Tailscale/cellular) — remove */
+                    peers.remove(peer);
+                    savePeers();
+                    return false;
+                }
+                peer.nodeId = remoteNodeId;
                 peer.online = true;
                 peer.lastError = "";
                 peer.rttMs = rtt;
@@ -303,26 +360,27 @@ public class QaiClusterManager {
     }
 
     /**
-     * Selects the best remote peer to offload an inference request to.
-     * - If local model is NOT loaded, returns any online idle peer with model loaded.
-     * - If local model IS loaded, returns a remote idle peer only when its measured
-     *   tok/s beats local speed (or when local node is busy).
+     * Selects a remote peer when cluster spreading/offloading is enabled:
+     *   - If local model is NOT loaded, routes to any online idle peer with model loaded.
+     *   - If local model IS loaded and offload/spread is ON, alternates (round-robin)
+     *     between local and online loaded idle peers so work visibly distributes across the cluster.
      */
     public Peer pickBestRemotePeer(boolean localReady, double localTokPerSec, boolean localBusy) {
         if (!isOffloadEnabled()) return null;
-        Peer best = null;
-        double bestScore = -1.0;
+        List<Peer> readyPeers = new ArrayList<>();
         for (Peer p : peers) {
             if (!p.online || !p.modelLoaded || p.busy) continue;
-            double score = (p.tokPerSec > 0.0) ? p.tokPerSec : (p.hotExperts * 0.1 + 1.0);
-            if (!localReady || localBusy || (p.tokPerSec > 0.0 && localTokPerSec > 0.0 && p.tokPerSec > localTokPerSec * 1.08)) {
-                if (score > bestScore) {
-                    bestScore = score;
-                    best = p;
-                }
-            }
+            if (isSelf(p.host, p.port) || (!p.nodeId.isEmpty() && p.nodeId.equals(localNodeId))) continue;
+            readyPeers.add(p);
         }
-        return best;
+        if (readyPeers.isEmpty()) return null;
+        if (!localReady || localBusy) {
+            return readyPeers.get(0);
+        }
+        /* Round-robin across local + all loaded remote peers */
+        int slot = (rrCounter++) % (1 + readyPeers.size());
+        if (slot == 0) return null; /* run locally this turn */
+        return readyPeers.get(slot - 1);
     }
 
     public RemoteReply inferOnPeer(Peer peer, String systemPrompt, String prompt, int maxTokens) {

@@ -53,6 +53,7 @@ public class OpenAiServer {
     private volatile double lastTokPerSec = 0.0;
     private volatile int clusterPeerCount = 0;
     private volatile String clusterRole = "leader";
+    private volatile String clusterNodeId = "";
     private volatile int port = 8080;
     private volatile String apiKey = "";
 
@@ -71,6 +72,10 @@ public class OpenAiServer {
     public void setClusterMeta(String role, int peerCount) {
         this.clusterRole = (role != null && !role.isEmpty()) ? role : "leader";
         this.clusterPeerCount = Math.max(0, peerCount);
+    }
+
+    public void setClusterNodeId(String nodeId) {
+        this.clusterNodeId = (nodeId != null) ? nodeId : "";
     }
 
     public OpenAiServer(Context appContext, Qwen4Runtime runtime, ImageGenRuntime imageRuntime, String deviceLabel) {
@@ -221,6 +226,7 @@ public class OpenAiServer {
             if ("GET".equals(method) && "/v1/cluster/status".equals(path)) {
                 JSONObject cs = new JSONObject();
                 cs.put("status", "ok");
+                cs.put("node_id", clusterNodeId);
                 cs.put("device", deviceLabel);
                 cs.put("model", MODEL_ID);
                 cs.put("model_loaded", runtime.isReady());
