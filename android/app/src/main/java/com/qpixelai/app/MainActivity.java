@@ -151,6 +151,7 @@ public class MainActivity extends Activity {
 
     /* Live references inside Device Cluster dialog (if open) */
     private TextView dlgClusterPool;
+    private LinearLayout dlgClusterSpread;
     private TextView dlgClusterPeerHdr;
     private LinearLayout dlgClusterPeersList;
     private AlertDialog dlgCluster;
@@ -1294,6 +1295,15 @@ public class MainActivity extends Activity {
         dlgClusterPool.setLineSpacing(dp(3), 1f);
         box.addView(dlgClusterPool, matchWrap());
 
+        /* Visual Cluster Spread / Workload Distribution Panel */
+        dlgClusterSpread = new LinearLayout(this);
+        dlgClusterSpread.setOrientation(LinearLayout.VERTICAL);
+        dlgClusterSpread.setBackground(QaiTheme.card(this, 0xFF0A111F, QaiTheme.BORDER, 12));
+        dlgClusterSpread.setPadding(dp(12), dp(10), dp(12), dp(10));
+        LinearLayout.LayoutParams spLp = matchWrap();
+        spLp.topMargin = dp(8);
+        box.addView(dlgClusterSpread, spLp);
+
         Switch offloadSw = new Switch(this);
         offloadSw.setText("Prefer fastest paired peer for inference");
         offloadSw.setTextColor(QaiTheme.TEXT_PRIMARY);
@@ -1356,6 +1366,7 @@ public class MainActivity extends Activity {
         dlgCluster = builder.create();
         dlgCluster.setOnDismissListener(d -> {
             dlgClusterPool = null;
+            dlgClusterSpread = null;
             dlgClusterPeerHdr = null;
             dlgClusterPeersList = null;
             dlgCluster = null;
@@ -1391,6 +1402,10 @@ public class MainActivity extends Activity {
                 + "\nThis node: " + DEVICE_SHORT
                 + "\nEndpoint: " + OpenAiServer.getLocalIpAddress() + ":" + savedApiPort
                 + " (" + (apiServer.isRunning() ? "Bridge ON" : "Bridge OFF") + ")");
+
+        if (dlgClusterSpread != null) {
+            renderClusterSpreadPanel(dlgClusterSpread, totalRam, hot, apiServer.getLastTokPerSec());
+        }
 
         List<QaiClusterManager.Peer> peers = clusterManager.getPeers();
         dlgClusterPeerHdr.setText("PAIRED PEERS (" + peers.size() + ")");
@@ -1464,6 +1479,126 @@ public class MainActivity extends Activity {
             row.addView(actRow, matchWrap());
             dlgClusterPeersList.addView(row, rLp);
         }
+    }
+
+    private void renderClusterSpreadPanel(LinearLayout container, double localRamGb,
+                                          int localHot, double localTokPerSec) {
+        container.removeAllViews();
+
+        TextView hdr = new TextView(this);
+        hdr.setText("WORKLOAD & MEMORY SPREAD");
+        hdr.setTextColor(QaiTheme.TEXT_DIM);
+        hdr.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
+        hdr.setTypeface(Typeface.DEFAULT_BOLD);
+        hdr.setLetterSpacing(0.08f);
+        container.addView(hdr);
+
+        TextView mode = new TextView(this);
+        mode.setText("Mode: Load-Balanced Peer Offload · Single-stream TPS stays at the fastest single phone; concurrent requests scale across nodes.");
+        mode.setTextColor(QaiTheme.TEXT_MUTED);
+        mode.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
+        mode.setPadding(0, dp(3), 0, dp(8));
+        container.addView(mode);
+
+        List<QaiClusterManager.Peer> peers = clusterManager.getPeers();
+        int totalHot = Math.max(1, localHot);
+        int totalReq = clusterManager.getLocalRequests();
+        int totalTok = clusterManager.getLocalTokens();
+        double totalRam = Math.max(0.1, localRamGb);
+
+        for (QaiClusterManager.Peer p : peers) {
+            if (!p.online) continue;
+            totalHot += p.hotExperts;
+            totalRam += p.ramTotalGb;
+            totalReq += p.requestsHandled;
+            totalTok += p.tokensGenerated;
+        }
+
+        /* Stacked horizontal bar showing expert / RAM share across nodes */
+        LinearLayout bar = new LinearLayout(this);
+        bar.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams barLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(10));
+        barLp.bottomMargin = dp(8);
+
+        int[] colors = new int[] { QaiTheme.CYAN, QaiTheme.GREEN, 0xFF818CF8, QaiTheme.AMBER };
+        float localWeight = (float) Math.max(0.5, localHot);
+        View localSeg = new View(this);
+        localSeg.setBackgroundColor(colors[0]);
+        bar.addView(localSeg, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, localWeight));
+
+        int cIdx = 1;
+        for (QaiClusterManager.Peer p : peers) {
+            if (!p.online) continue;
+            View seg = new View(this);
+            seg.setBackgroundColor(colors[cIdx % colors.length]);
+            float w = (float) Math.max(0.5, p.hotExperts);
+            bar.addView(seg, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, w));
+            cIdx++;
+        }
+        container.addView(bar, barLp);
+
+        /* Per-node breakdown rows */
+        addSpreadRow(container, colors[0], APP_BRAND + " (Local)",
+                localHot, totalHot, localRamGb, totalRam,
+                clusterManager.getLocalRequests(), totalReq,
+                clusterManager.getLocalTokens(), totalTok, localTokPerSec);
+
+        cIdx = 1;
+        for (QaiClusterManager.Peer p : peers) {
+            if (!p.online) continue;
+            addSpreadRow(container, colors[cIdx % colors.length], p.deviceName,
+                    p.hotExperts, totalHot, p.ramTotalGb, totalRam,
+                    p.requestsHandled, totalReq,
+                    p.tokensGenerated, totalTok, p.tokPerSec);
+            cIdx++;
+        }
+    }
+
+    private void addSpreadRow(LinearLayout container, int dotColor, String name,
+                              int hot, int totalHot, double ram, double totalRam,
+                              int reqs, int totalReqs, int toks, int totalToks, double tps) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.VERTICAL);
+        row.setPadding(0, dp(4), 0, dp(4));
+
+        LinearLayout top = new LinearLayout(this);
+        top.setOrientation(LinearLayout.HORIZONTAL);
+        top.setGravity(Gravity.CENTER_VERTICAL);
+
+        View dot = new View(this);
+        dot.setBackground(circleBg(dotColor, 0));
+        LinearLayout.LayoutParams dLp = new LinearLayout.LayoutParams(dp(7), dp(7));
+        dLp.rightMargin = dp(6);
+        top.addView(dot, dLp);
+
+        TextView label = new TextView(this);
+        label.setText(name);
+        label.setTextColor(QaiTheme.TEXT_PRIMARY);
+        label.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        label.setTypeface(Typeface.DEFAULT_BOLD);
+        top.addView(label, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView speed = new TextView(this);
+        speed.setText(tps > 0 ? String.format(Locale.US, "%.1f tok/s", tps) : "idle");
+        speed.setTextColor(dotColor);
+        speed.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+        top.addView(speed);
+        row.addView(top, matchWrap());
+
+        int expPct = (totalHot > 0) ? Math.round(100f * hot / totalHot) : 0;
+        int ramPct = (totalRam > 0) ? (int) Math.round(100.0 * ram / totalRam) : 0;
+        int reqPct = (totalReqs > 0) ? Math.round(100f * reqs / totalReqs) : 0;
+        TextView detail = new TextView(this);
+        detail.setText(String.format(Locale.US,
+                "RAM: %.0f GB (%d%%) · Experts: %d (%d%%) · Work: %d req / %d tok (%d%%)",
+                ram, ramPct, hot, expPct, reqs, toks, reqPct));
+        detail.setTextColor(QaiTheme.TEXT_DIM);
+        detail.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
+        detail.setPadding(dp(13), dp(1), 0, 0);
+        row.addView(detail, matchWrap());
+
+        container.addView(row, matchWrap());
     }
 
     private void showApiDialog() {
@@ -1987,6 +2122,9 @@ public class MainActivity extends Activity {
                             st.tokPerSec(), st.generatedTokens, wasCancelled ? " (stopped)" : "");
                     if (!wasCancelled && st.tokPerSec() > 0.0) {
                         apiServer.recordMeasuredTokPerSec(st.tokPerSec());
+                    }
+                    if (!wasCancelled && st.generatedTokens > 0 && clusterManager != null) {
+                        clusterManager.recordLocalGeneration(st.generatedTokens);
                     }
                     chatHistory.add(new ChatExporter.ChatTurn("Assistant", reply, null, meta));
 

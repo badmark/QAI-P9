@@ -52,6 +52,8 @@ public class QaiClusterManager {
         public double tokPerSec = 0.0;
         public long rttMs = -1;
         public long lastSeenMs = 0;
+        public int requestsHandled = 0;
+        public int tokensGenerated = 0;
         public String lastError = "";
 
         public Peer(String host, int port, String apiKey) {
@@ -107,9 +109,27 @@ public class QaiClusterManager {
     private final ExecutorService pool = Executors.newCachedThreadPool();
     private volatile boolean discovering = false;
     private volatile int localPort = 8080;
+    private volatile int localRequests = 0;
+    private volatile int localTokens = 0;
     private NsdManager nsd;
     private NsdManager.DiscoveryListener discListener;
     private PeerChangeListener listener;
+
+    public void recordLocalGeneration(int generatedTokens) {
+        if (generatedTokens > 0) {
+            localRequests++;
+            localTokens += generatedTokens;
+            notifyChanged();
+        }
+    }
+
+    public int getLocalRequests() {
+        return localRequests;
+    }
+
+    public int getLocalTokens() {
+        return localTokens;
+    }
 
     public QaiClusterManager(Context appContext, String localDeviceLabel) {
         this.appContext = appContext;
@@ -333,13 +353,17 @@ public class QaiClusterManager {
             JSONObject resp = new JSONObject(body);
             if (code >= 200 && code < 300) {
                 double tps = resp.optDouble("tok_per_sec", 0.0);
+                int genToks = resp.optInt("generated_tokens", 0);
                 if (tps > 0.0) peer.tokPerSec = tps;
+                peer.requestsHandled++;
+                peer.tokensGenerated += Math.max(0, genToks);
                 peer.rttMs = rtt;
+                notifyChanged();
                 return new RemoteReply(true,
                         resp.optString("reply", ""),
                         resp.optString("device", peer.deviceName),
                         tps,
-                        resp.optInt("generated_tokens", 0),
+                        genToks,
                         rtt,
                         null);
             }
